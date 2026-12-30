@@ -1,7 +1,7 @@
 {
   "name": "divengine/nodes",
   "license": "GPL-3.0-or-later",
-  "description": "Div PHP Nodes is a Database System for PHP written in PHP",
+  "description": "Divengine PHP Nodes is a Database System for PHP written in PHP",
   "keywords": [
     "no-sql",
     "database",

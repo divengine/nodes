@@ -1,8 +1,8 @@
-# Div PHP Nodes
+# Divengine PHP Nodes
 
 [![Latest Stable Version](https://poser.pugx.org/divengine/nodes/v)](https://packagist.org/packages/divengine/nodes) [![Total Downloads](https://poser.pugx.org/divengine/nodes/downloads)](https://packagist.org/packages/divengine/nodes) [![Latest Unstable Version](https://poser.pugx.org/divengine/nodes/v/unstable)](https://packagist.org/packages/divengine/nodes) [![License](https://poser.pugx.org/divengine/nodes/license)](https://packagist.org/packages/divengine/nodes) [![PHP Version Require](https://poser.pugx.org/divengine/nodes/require/php)](https://packagist.org/packages/divengine/nodes)
 
-Div PHP Nodes is a PHP library for storing relational and serialized data without the need for an external server. The data is organized into schemas, and each object (or "node") can be indexed for full-text search and fast lookup.
+Divengine PHP Nodes is a PHP library for storing relational and serialized data without the need for an external server. The data is organized into schemas, and each object (or "node") can be indexed for full-text search and fast lookup.
 
 This class manages file-based databases and provides mechanisms to avoid concurrency issues using file locking. Additionally, it allows:
 
@@ -32,7 +32,7 @@ include "path/to/divengine/nodes.php";
 ```php
 <?php
 
-use divengine/nodes;
+use divengine\nodes;
 
 $db = new nodes("database/contacts");
 
@@ -52,6 +52,20 @@ $db->delNode($id);
 ```
 
 Enjoy!
+
+## Development
+
+Pull requests to `master` run the unit tests (PHPUnit) and PHPStan in GitHub Actions; both must pass to merge.
+
+```bash
+composer install
+vendor/bin/phpunit
+vendor/bin/phpstan analyse -c phpstan.neon
+```
+
+## Releases
+
+A release is a pull request that sets the new `version` in `composer.json` (and `nodes::$__version`) and adds its release note, `releases/v<version>.md`. When it is merged into `master`, GitHub Actions publishes the GitHub release `v<version>` with that note and the source archive. See [releases](releases/README.md).
 
 ## Documentation
 

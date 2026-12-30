@@ -33,7 +33,7 @@ class BasicTest extends TestCase
         $this->assertIsString($id);
 
         // file exists
-        $this->assertFileExists("{$this->schema}/nodes/$id");
+        $this->assertFileExists("{$this->schema}/$id");
     }
 
     public function testGetNode()
@@ -47,6 +47,18 @@ class BasicTest extends TestCase
         $contact = $this->db->getNode($id);
 
         $this->assertIsArray($contact);
+    }
+
+    public function testGetIdsLeavesOutLockFiles()
+    {
+        $id = $this->db->addNode(["name" => "Peter Nash"]);
+
+        // getNode locks the node: its lock file stays until the instance is destroyed
+        $this->db->getNode($id);
+        $this->assertFileExists("{$this->schema}/$id.lock");
+
+        $this->assertSame([$id], $this->db->getIds());
+        $this->assertSame(1, $this->db->getCount());
     }
 
     public function testSetNode()

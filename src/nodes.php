@@ -8,7 +8,7 @@ use Closure;
 use Exception;
 
 /**
- * [[]] Div PHP Nodes
+ * [[]] Divengine PHP Nodes
  *
  * NoSQL Database System for PHP
  *
@@ -176,7 +176,7 @@ class nodes
      *
      * @return bool
      */
-    public function renameSchema(string $new_name, string $schema): bool
+    public function renameSchema(string $new_name, ?string $schema = null): bool
     {
         $schema ??= $this->schema;
 
@@ -333,7 +333,7 @@ class nodes
      *
      * @return boolean
      */
-    public function delNode(string|int|float $id, ?string $schema = null): bool
+    public function delNode(string|int|float $id, ?string $schema = null): bool|string
     {
         $schema ??= $this->schema;
 
@@ -607,6 +607,10 @@ class nodes
                     if (pathinfo($full_path, PATHINFO_EXTENSION) == DIV_NODES_INDEX_FILE_EXTENSION && file_exists(substr($full_path, 0, strlen($full_path) - 4))) {
                         continue;
                     }
+                    // a node's lock file (<id>.lock) is not a node, as in forEachNode
+                    if (pathinfo($full_path, PATHINFO_EXTENSION) == DIV_NODES_LOCK_FILE_EXTENSION) {
+                        continue;
+                    }
                     $list[] = $entry;
                 }
             }
@@ -618,14 +622,13 @@ class nodes
     /**
      * Return a node
      *
-     * @param mixed   $id
+     * @param string|int|float $id
      * @param string  $schema
      * @param mixed   $default
-     * @param boolean $keepLocked
      *
      * @return mixed
      */
-    public function getNode(string|int|float $id, string $schema = null, mixed $default = null): mixed
+    public function getNode(string|int|float $id, ?string $schema = null, mixed $default = null): mixed
     {
         $schema ??= $this->schema;
 
@@ -658,7 +661,7 @@ class nodes
     /**
      * Update data of a node
      *
-     * @param mixed   $id
+     * @param string|int|float $id
      * @param mixed   $data Any data or closure function
      * @param string  $schema
      * @param boolean $cop
@@ -794,7 +797,7 @@ class nodes
      * @param \ReflectionProperty   $propertyType
      * @return mixed
      */
-    final public static function cop(mixed &$source, mixed $complement, int $level = 0, bool $strict = false, \ReflectionProperty $propertyType = null): mixed
+    final public static function cop(mixed &$source, mixed $complement, int $level = 0, bool $strict = false, ?\ReflectionProperty $propertyType = null): mixed
     {
         $null = null;
 
@@ -950,7 +953,7 @@ class nodes
         return $id;
     }
 
-    public function applyIndexers(string|int|float $nodeId = null, mixed $node = null, ?string $schema = null): void
+    public function applyIndexers(string|int|float|null $nodeId = null, mixed $node = null, ?string $schema = null): void
     {
         if ($nodeId === null && $node !== null) {
             return;
@@ -1165,8 +1168,7 @@ class nodes
                 // if no order...
                 if (
                     !isset($data['params']['order'])
-                    || (isset($data['params']['order'])
-                        && ($data['params']['order'] === false || $data['params']['order'] !== null))
+                    || $data['params']['order'] === false
                 ) // ..check for offset and limit
                 {
                     if (
@@ -1199,6 +1201,7 @@ class nodes
                 $st = '$r = ' . $w . ';';
                 eval($st);
 
+                // @phpstan-ignore-next-line ($r is set by the eval above)
                 if ($r === true) {
                     $data['ids'][] = $file;
                     $data['list'][$file] = $node;
@@ -1207,7 +1210,7 @@ class nodes
                 $data['params']['limit']--;
             }, $schema);
         } // CASE 2: not where, not order, limit
-        elseif (!isset($params['order']) || (isset($params['order']) && ($params['order'] === false || $params['order'] === null))) {
+        elseif (!isset($params['order']) || $params['order'] === false) {
             $this->forEachNode(function ($node, $file, $iterator) use (&$data) {
                 // get nodes without order
                 if ($iterator >= $data['params']['offset'] && ($data['params']['limit'] > 0 || $data['params']['limit'] === null)) {
@@ -1246,12 +1249,11 @@ class nodes
                     }
                 }
 
-                if (asort($sorted)) {
-                    if ($params['order_asc'] === false) {
-                        $sorted = array_reverse($sorted);
-                    }
-                    $newIds = array_keys($sorted);
+                asort($sorted);
+                if ($params['order_asc'] === false) {
+                    $sorted = array_reverse($sorted);
                 }
+                $newIds = array_keys($sorted);
             }
 
             // limit result
@@ -1312,6 +1314,7 @@ class nodes
         foreach ($ids as $id) {
             $node = $this->getNode($id, $schema);
 
+            $vars = [];
             if (is_object($node)) {
                 $vars = get_object_vars($node);
             } elseif (is_array($node)) {
@@ -1330,6 +1333,7 @@ class nodes
 
             $r = false;
             eval('$r = ' . $w . ';');
+            // @phpstan-ignore-next-line ($r is set by the eval above)
             if ($r === true) {
                 $c++;
             }
@@ -1494,9 +1498,8 @@ class nodes
     /**
      * Foreach
      *
-     * @param mixed  $closure
+     * @param Closure $closure
      * @param string $schema
-     * @param array  $otherData
      */
     public function forEachNode(Closure $closure, ?string $schema = null): void
     {
@@ -1665,7 +1668,7 @@ class nodes
      * 
      * @return void
      */
-    public function createIndex(Closure $contentExtractor = null, ?string $schema = null, ?string $indexSchema = null, bool $wholeWords = false, bool $clearFirst = false)
+    public function createIndex(?Closure $contentExtractor = null, ?string $schema = null, ?string $indexSchema = null, bool $wholeWords = false, bool $clearFirst = false)
     {
         if ($clearFirst) {
             $schema ??= $this->schema;
@@ -1678,7 +1681,7 @@ class nodes
         }, $schema);
     }
 
-    private function indexNode(string|int|float|null $nodeId = null, mixed $node = null, Closure $contentExtractor = null, ?string $schema = null, ?string $indexSchema = null, bool $wholeWords = false): bool
+    private function indexNode(string|int|float|null $nodeId = null, mixed $node = null, ?Closure $contentExtractor = null, ?string $schema = null, ?string $indexSchema = null, bool $wholeWords = false): bool
     {
         if ($node === null && $nodeId === null) {
             return false;
@@ -1706,8 +1709,6 @@ class nodes
             $words = $this->getWords($content);
         }
 
-        $words = $this->getWords($content);
-
         $this->addIndex($words, $nodeId, $schema, $indexSchema, $wholeWords);
 
         return true;
@@ -1724,7 +1725,7 @@ class nodes
      * 
      * @return void
      */
-    public function addIndexer(string $name, Closure $contentExtractor = null, ?string $schema = null, ?string $indexSchema = null, bool $wholeWords = false)
+    public function addIndexer(string $name, ?Closure $contentExtractor = null, ?string $schema = null, ?string $indexSchema = null, bool $wholeWords = false)
     {
         $this->__indexers[$name] = (object) [
             'contentExtractor' => $contentExtractor,
@@ -1814,7 +1815,7 @@ class nodes
      *
      * @param ?string $schema
      *
-     * @return array|mixed
+     * @return array|null
      */
     public function getStats(?string $schema = null): array|null
     {
@@ -2186,26 +2187,21 @@ class nodes
                 }
             }
 
-            if ($newNode !== false) {
-                $this->addNode($newNode, $orderId, $schemaTag);
-                $this->addInverseIndex($nodeId, $schema, $orderId, $schemaTag);
+            $this->addNode($newNode, $orderId, $schemaTag);
+            $this->addInverseIndex($nodeId, $schema, $orderId, $schemaTag);
 
-                return true;
-            }
-
-            return false;
+            return true;
         });
     }
 
     /**
      * For each order
      *
-     * @param mixed   $closure
+     * @param array|Closure $closure
      * @param string  $tag
      * @param integer $offset
      * @param integer $limit
      * @param bool    $fromFirst
-     * @param array   $otherData
      * @param string  $schema
      * @param string  $schemaOrder
      */
@@ -2235,20 +2231,20 @@ class nodes
             $firstOrder = $this->getNode($first['id'], $schemaTag);
             $lastOrder = $this->getNode($last['id'], $schemaTag);
             $currentNode = $fromFirst ? $firstOrder : $lastOrder;
+            $current = false;
             $iterator = -1;
 
             do {
 
                 $iterator++;
 
-                if ($iterator < $offset) {
-                    continue;
-                }
+                // the ones before the offset are skipped, but the list still moves on
+                if ($iterator >= $offset) {
+                    $result = $closure($currentNode, $iterator);
 
-                $result = $closure($currentNode, $iterator);
-
-                if ($result == DIV_NODES_FOR_BREAK) {
-                    break;
+                    if ($result == DIV_NODES_FOR_BREAK) {
+                        break;
+                    }
                 }
 
                 $current = $fromFirst ? $currentNode['next'] : $currentNode['previous'];
@@ -2276,7 +2272,7 @@ class nodes
      * @param string $replace
      * @param string $source
      *
-     * @return mixed
+     * @return string
      */
     static function replaceRecursive(string $search, string $replace, string $source): string
     {
@@ -2450,7 +2446,7 @@ class nodes
     /**
      * Check if a filename is valid
      * 
-     * @param string|int|float $filename
+     * @param string|int|float $id
      * 
      * @return bool
      */
