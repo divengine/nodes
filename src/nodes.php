@@ -607,6 +607,10 @@ class nodes
                     if (pathinfo($full_path, PATHINFO_EXTENSION) == DIV_NODES_INDEX_FILE_EXTENSION && file_exists(substr($full_path, 0, strlen($full_path) - 4))) {
                         continue;
                     }
+                    // a node's lock file (<id>.lock) is not a node, as in forEachNode
+                    if (pathinfo($full_path, PATHINFO_EXTENSION) == DIV_NODES_LOCK_FILE_EXTENSION) {
+                        continue;
+                    }
                     $list[] = $entry;
                 }
             }
