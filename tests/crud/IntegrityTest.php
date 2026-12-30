@@ -153,6 +153,20 @@ class IntegrityTest extends TestCase
         $this->assertSame([60, 50], $walked);
     }
 
+    public function testAnIndexerWritesTheIndexItNames()
+    {
+        $tags = $this->root . '/contacts/.tags';
+        $this->db->addIndexer('tags', function ($node) {
+            return implode(' ', $node['tags']);
+        }, null, $tags, true);
+
+        $this->db->addNode(['name' => 'Ana', 'tags' => ['sales']], 'ana');
+
+        $this->assertSame(['ana'], array_column($this->db->search('sales', $tags), 'id'));
+        $this->assertSame([], $this->db->search('sal', $tags)); // whole words
+        $this->assertSame([], $this->db->search('sales'));      // not in the default index
+    }
+
     public function testAWhereWithoutALimitWarnsNothing()
     {
         $this->db->addNode(['name' => 'Ana', 'age' => 31], 'ana');

@@ -984,6 +984,7 @@ class nodes
                 node: $node,
                 contentExtractor: $indexer->contentExtractor,
                 schema: $schema,
+                indexSchema: $indexer->indexSchema ?? null,
                 wholeWords: $indexer->wholeWords ?? false
             );
         }
