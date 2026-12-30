@@ -1091,16 +1091,15 @@ class nodes
                             $list[$schema] = [];
                         }
                         if (!$onlyIds) {
-                            $list[$schema][$id] = $this->getNode($id, $this->schema);
+                            $list[$schema][$id] = $this->getNode($id, $schema);
                         } else {
                             $list[$schema][$id] = $id;
                         }
                         $c++;
                     }
                 }
+                $i++; // offset and limit count nodes, not schemas
             }
-
-            $i++;
         }
 
         return $list;
@@ -1202,6 +1201,7 @@ class nodes
                     $vars = ['value' => $node];
                 }
 
+                $id = $file; // {id} in the where
                 $w = $data['params']['where'];
 
                 foreach ($vars as $key => $value) {
@@ -1344,7 +1344,7 @@ class nodes
             foreach ($vars as $key => $value) {
                 $w = str_replace('{' . $key . '}', '$vars["' . $key . '"]', $w);
             }
-            $w = str_replace('{id}', $id, $w);
+            $w = str_replace('{id}', '$id', $w); // the id as a variable, as getNodes does
 
             $r = false;
             eval('$r = ' . $w . ';');
@@ -1381,6 +1381,9 @@ class nodes
         $params = self::cop($dp, $params);
 
         if ($params['where'] != "true") {
+            if ($params['limit'] == -1) {
+                $params['limit'] = null; // getNodes' "no limit"
+            }
             $nodes = $this->getNodes($params, $schema);
             foreach ($nodes as $id => $node) {
                 $this->delNode($id, $schema);

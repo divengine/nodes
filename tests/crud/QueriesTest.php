@@ -100,6 +100,34 @@ class QueriesTest extends TestCase
         $this->assertSame(['e', 'c', 'a'], $walked);
     }
 
+    public function testTheIdInAWhere()
+    {
+        $this->assertSame(['c'], $this->db->getNodes(['where' => "{id} == 'c'"], null, true));
+        $this->assertSame(1, $this->db->getCount(['where' => "{id} == 'c'"]));
+    }
+
+    public function testDelNodesWithAWhere()
+    {
+        $this->db->delNodes(['where' => '{age} >= 40']);
+        $ids = $this->db->getIds();
+        sort($ids);
+        $this->assertSame(['b', 'd', 'e'], $ids);
+    }
+
+    public function testRecursiveNodesReadEachSchema()
+    {
+        $archived = $this->schema . '/archived';
+        $this->db->addSchema($archived);
+        $this->db->addNode(['age' => 99], 'z', $archived);
+
+        $all = $this->db->getRecursiveNodes($this->schema);
+        $this->assertSame(['age' => 99], $all[nodes::clearDoubleSlashes($archived)]['z']); // sub-schemas come with single slashes
+        $this->assertCount(5, $all[$this->schema]);
+
+        $some = $this->db->getRecursiveNodes($this->schema, [], [], 4, 2, true);
+        $this->assertSame(2, array_sum(array_map('count', $some)));
+    }
+
     public function testRenameSchemaDefaultsToTheInstanceSchema()
     {
         $renamed = DATABASE_PATH . '/queries-renamed';
