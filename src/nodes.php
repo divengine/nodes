@@ -77,11 +77,14 @@ class nodes
 
     static string $__log_file = DIV_NODES_LOG_FILE;
 
-    static string $__version = '3.0.0';
+    static string $__version = '3.0.1';
 
     private ?string $__instance_id = null;
 
     private array $__triggers = [];
+
+    /** Above 0 while Nodes writes its own nodes (stats, indexes, orders): triggers are for the user's nodes. */
+    private int $__internal = 0;
 
     private array $__indexers = [];
 
@@ -425,7 +428,12 @@ class nodes
 
                     if (isset($idx['indexes'])) {
                         foreach ($idx['indexes'] as $word_schema => $index_id) {
-                            $this->delNode($index_id, $word_schema);
+                            $this->__internal++;
+                            try {
+                                $this->delNode($index_id, $word_schema);
+                            } finally {
+                                $this->__internal--;
+                            }
                         }
                     }
 
@@ -478,29 +486,23 @@ class nodes
 
                                 $delete_node = false;
 
-                                if (is_array($referencedNode)) {
-                                    if (isset($referencedNode[$rel['property']])) {
-                                        if ($referencedNode[$rel['property']] == $id) {
-                                            if ($rel['delete_cascade'] == true) {
-                                                $delete_node = true;
-                                            } else {
-                                                $this->setNode($fid, [
-                                                    $rel['property'] => null,
-                                                ], $rel['schema']);
-                                            }
+                                $property = $rel['property'];
+                                $points = is_array($referencedNode)
+                                    ? isset($referencedNode[$property]) && $referencedNode[$property] == $id
+                                    : is_object($referencedNode) && isset($referencedNode->{$property}) && $referencedNode->{$property} == $id;
+
+                                if ($points) {
+                                    if ($rel['delete_cascade'] == true) {
+                                        $delete_node = true;
+                                    } else {
+                                        // the whole node, with the property null: merging null would keep the old value
+                                        $unlinked = is_object($referencedNode) ? clone $referencedNode : $referencedNode;
+                                        if (is_array($unlinked)) {
+                                            $unlinked[$property] = null;
+                                        } else {
+                                            $unlinked->{$property} = null;
                                         }
-                                    }
-                                } elseif (is_object($referencedNode)) {
-                                    if (isset($referencedNode->$rel['property'])) {
-                                        if ($referencedNode->$rel['property'] == $id) {
-                                            if ($rel['delete_cascade'] == true) {
-                                                $delete_node = true;
-                                            } else {
-                                                $this->setNode($fid, [
-                                                    $rel['property'] => null,
-                                                ], $rel['schema']);
-                                            }
-                                        }
+                                        $this->setNode($fid, $unlinked, $rel['schema'], false);
                                     }
                                 }
 
@@ -538,7 +540,12 @@ class nodes
 
                         if (isset($idx['indexes'])) {
                             foreach ($idx['indexes'] as $word_schema => $index_id) {
-                                $this->delNode($index_id, $word_schema);
+                                $this->__internal++;
+                                try {
+                                    $this->delNode($index_id, $word_schema);
+                                } finally {
+                                    $this->__internal--;
+                                }
                             }
                         }
 
@@ -826,7 +833,9 @@ class nodes
                 if (is_object($source)) {
                     if (property_exists($source, $key)) {
                         $property = new \ReflectionProperty($source, $key);
-                        $property->setAccessible(true);
+                        if (PHP_VERSION_ID < 80100) { // no effect since PHP 8.1, deprecated in 8.5
+                            $property->setAccessible(true);
+                        }
 
                         if (!$property->isInitialized($source)) {
                             $defaultValue = self::getDefaultValueForType($property->getType());
@@ -975,6 +984,7 @@ class nodes
                 node: $node,
                 contentExtractor: $indexer->contentExtractor,
                 schema: $schema,
+                indexSchema: $indexer->indexSchema ?? null,
                 wholeWords: $indexer->wholeWords ?? false
             );
         }
@@ -1010,6 +1020,10 @@ class nodes
     public function executeTriggers(string $event, mixed $node, string|int|float $id, ?string $schema = null, mixed $old = null, mixed $data = null): mixed
     {
         $schema ??= $this->schema;
+
+        if ($this->__internal > 0) {
+            return $node;
+        }
 
         if (!isset($this->__triggers[$event])) {
             $this->__triggers[$event] = [];
@@ -1078,16 +1092,15 @@ class nodes
                             $list[$schema] = [];
                         }
                         if (!$onlyIds) {
-                            $list[$schema][$id] = $this->getNode($id, $this->schema);
+                            $list[$schema][$id] = $this->getNode($id, $schema);
                         } else {
                             $list[$schema][$id] = $id;
                         }
                         $c++;
                     }
                 }
+                $i++; // offset and limit count nodes, not schemas
             }
-
-            $i++;
         }
 
         return $list;
@@ -1189,6 +1202,7 @@ class nodes
                     $vars = ['value' => $node];
                 }
 
+                $id = $file; // {id} in the where
                 $w = $data['params']['where'];
 
                 foreach ($vars as $key => $value) {
@@ -1207,7 +1221,9 @@ class nodes
                     $data['list'][$file] = $node;
                 }
 
-                $data['params']['limit']--;
+                if ($data['params']['limit'] !== null) {
+                    $data['params']['limit']--;
+                }
             }, $schema);
         } // CASE 2: not where, not order, limit
         elseif (!isset($params['order']) || $params['order'] === false) {
@@ -1329,7 +1345,7 @@ class nodes
             foreach ($vars as $key => $value) {
                 $w = str_replace('{' . $key . '}', '$vars["' . $key . '"]', $w);
             }
-            $w = str_replace('{id}', $id, $w);
+            $w = str_replace('{id}', '$id', $w); // the id as a variable, as getNodes does
 
             $r = false;
             eval('$r = ' . $w . ';');
@@ -1366,6 +1382,9 @@ class nodes
         $params = self::cop($dp, $params);
 
         if ($params['where'] != "true") {
+            if ($params['limit'] == -1) {
+                $params['limit'] = null; // getNodes' "no limit"
+            }
             $nodes = $this->getNodes($params, $schema);
             foreach ($nodes as $id => $node) {
                 $this->delNode($id, $schema);
@@ -1599,43 +1618,48 @@ class nodes
      */
     public function addIndex($words, $nodeId, $schema = null, $indexSchema = null, $wholeWords = false)
     {
-        $schema ??= $this->schema;
-        $indexSchema ??= $schema . '/' . DIV_NODES_INDEX_FOLDER;
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            $schema ??= $this->schema;
+            $indexSchema ??= $schema . '/' . DIV_NODES_INDEX_FOLDER;
 
-        $this->addSchema($indexSchema);
+            $this->addSchema($indexSchema);
 
-        $pathToNode = "$schema/$nodeId";
-        $id = md5($pathToNode);
+            $pathToNode = "$schema/$nodeId";
+            $id = md5($pathToNode);
 
-        foreach ($words as $word) {
-            $l = strlen($word);
-            if ($wholeWords) {
-                $wordSchema = $word;
-            } else {
-                $wordSchema = '';
-                for ($i = 0; $i < $l; $i++) {
-                    $wordSchema .= $word[$i] . '/';
+            foreach ($words as $word) {
+                $l = strlen($word);
+                if ($wholeWords) {
+                    $wordSchema = $word;
+                } else {
+                    $wordSchema = '';
+                    for ($i = 0; $i < $l; $i++) {
+                        $wordSchema .= $word[$i] . '/';
+                    }
                 }
+
+                $wordSchema = "$indexSchema/$wordSchema";
+
+                $this->addSchema($wordSchema);
+
+                $node = $this->getNode($id, $wordSchema, [
+                    "schema"      => $schema,
+                    "id"          => $nodeId,
+                    "path"        => $pathToNode,
+                    "last_update" => date("Y-m-d h:i:s"),
+                ]);
+
+                if ($this->existsNode($id, $wordSchema)) {
+                    $this->setNode($id, $node, $wordSchema);
+                } else {
+                    $this->addNode($node, $id, $wordSchema);
+                }
+
+                $this->addInverseIndex($nodeId, $schema, $id, $wordSchema);
             }
-
-            $wordSchema = "$indexSchema/$wordSchema";
-
-            $this->addSchema($wordSchema);
-
-            $node = $this->getNode($id, $wordSchema, [
-                "schema"      => $schema,
-                "id"          => $nodeId,
-                "path"        => $pathToNode,
-                "last_update" => date("Y-m-d h:i:s"),
-            ]);
-
-            if ($this->existsNode($id, $wordSchema)) {
-                $this->setNode($id, $node, $wordSchema);
-            } else {
-                $this->addNode($node, $id, $wordSchema);
-            }
-
-            $this->addInverseIndex($nodeId, $schema, $id, $wordSchema);
+        } finally {
+            $this->__internal--;
         }
     }
 
@@ -1844,31 +1868,36 @@ class nodes
      */
     public function changeStats($change, ?string $schema = null)
     {
-        $schema ??= $this->schema;
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            $schema ??= $this->schema;
 
-        return $this->setNode(DIV_NODES_STATS_FOLDER, function ($stats, nodes $db, $params = []) {
+            return $this->setNode(DIV_NODES_STATS_FOLDER, function ($stats, nodes $db, $params = []) {
 
-            $change = $params['change'];
+                $change = $params['change'];
 
-            if (empty($stats)) {
-                $stats = $db->defaultStats();
-            }
-
-            if (is_string($change)) {
-                // change stats
-                $expression = $change;
-                foreach ($stats as $key => $value) {
-                    $expression = str_replace('{' . $key . '}', '$stats["' . $key . '"]', $expression);
+                if (empty($stats)) {
+                    $stats = $db->defaultStats();
                 }
-                @eval($expression . ";");
-            } elseif (is_callable($change)) {
-                $change($stats);
-            }
 
-            return $stats;
-        }, $schema, true, [
-            "change" => $change,
-        ]);
+                if (is_string($change)) {
+                    // change stats
+                    $expression = $change;
+                    foreach ($stats as $key => $value) {
+                        $expression = str_replace('{' . $key . '}', '$stats["' . $key . '"]', $expression);
+                    }
+                    @eval($expression . ";");
+                } elseif (is_callable($change)) {
+                    $change($stats);
+                }
+
+                return $stats;
+            }, $schema, true, [
+                "change" => $change,
+            ]);
+        } finally {
+            $this->__internal--;
+        }
     }
 
     /**
@@ -1880,23 +1909,28 @@ class nodes
      */
     public function reStats(?string $schema = null): array
     {
-        $schema ??= $this->schema;
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            $schema ??= $this->schema;
 
-        $stats = $this->defaultStats();
+            $stats = $this->defaultStats();
 
-        // 'count' stat
-        $this->forEachNode(function ($node, $file, $iterator) use (&$stats) {
-            $stats['count']++;
-            return DIV_NODES_FOR_CONTINUE_DISCARDING;
-        }, $schema);
+            // 'count' stat
+            $this->forEachNode(function ($node, $file, $iterator) use (&$stats) {
+                $stats['count']++;
+                return DIV_NODES_FOR_CONTINUE_DISCARDING;
+            }, $schema);
 
-        // save stat
-        $this->delNode(DIV_NODES_STATS_FOLDER, $schema);
+            // save stat
+            $this->delNode(DIV_NODES_STATS_FOLDER, $schema);
 
-        // no use addNode!
-        file_put_contents(DIV_NODES_ROOT . $schema . '/' . DIV_NODES_STATS_FOLDER, serialize($stats));
+            // no use addNode!
+            file_put_contents(DIV_NODES_ROOT . $schema . '/' . DIV_NODES_STATS_FOLDER, serialize($stats));
 
-        return $stats;
+            return $stats;
+        } finally {
+            $this->__internal--;
+        }
     }
 
     /**
@@ -1952,8 +1986,8 @@ class nodes
                                     }
                                 }
                             } elseif (is_object($node)) {
-                                if (isset($node->$rel['property'])) {
-                                    if ($node->$rel['property'] == $oldId) {
+                                if (isset($node->{$rel['property']})) {
+                                    if ($node->{$rel['property']} == $oldId) {
                                         $this->setNode($fid, [
                                             $rel['property'] => $newId,
                                         ], $rel['schema']);
@@ -1976,12 +2010,16 @@ class nodes
                         $nodeIndex['last_update'] = date("Y-m-d h:i:s");
                         $nodeIndex['path'] = $pathToNode;
 
-                        $this->setNode($index, $nodeIndex, $wordSchema);
-
-                        // rename index (recursive call)
-
                         $newIndex = md5($pathToNode);
-                        $this->renameNode($index, $newIndex, $wordSchema);
+                        $this->__internal++;
+                        try {
+                            $this->setNode($index, $nodeIndex, $wordSchema);
+
+                            // rename index (recursive call)
+                            $this->renameNode($index, $newIndex, $wordSchema);
+                        } finally {
+                            $this->__internal--;
+                        }
 
                         // update inverse indexes
                         $idx['indexes'][$wordSchema] = $newIndex;
@@ -2032,10 +2070,15 @@ class nodes
      */
     private function setOrderFirst(string $schemaTag, string|int|float $orderId)
     {
-        return $this->putNode(DIV_NODES_FIRST_NODE, [
-            'id'          => $orderId,
-            'last_update' => date("Y-m-d h:i:s"),
-        ], $schemaTag);
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            return $this->putNode(DIV_NODES_FIRST_NODE, [
+                'id'          => $orderId,
+                'last_update' => date("Y-m-d h:i:s"),
+            ], $schemaTag);
+        } finally {
+            $this->__internal--;
+        }
     }
 
     /**
@@ -2048,10 +2091,15 @@ class nodes
      */
     private function setOrderLast(string $schemaTag, string|int|float $orderId)
     {
-        return $this->putNode(DIV_NODES_LAST_NODE, [
-            'id'          => $orderId,
-            'last_update' => date("Y-m-d h:i:s"),
-        ], $schemaTag);
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            return $this->putNode(DIV_NODES_LAST_NODE, [
+                'id'          => $orderId,
+                'last_update' => date("Y-m-d h:i:s"),
+            ], $schemaTag);
+        } finally {
+            $this->__internal--;
+        }
     }
 
     /**
@@ -2088,110 +2136,115 @@ class nodes
      */
     public function addOrder(mixed $value, string|int|float $nodeId, string $tag = 'default', ?string $schema = null, ?string $schemaOrder = null): bool
     {
-        $schema ??= $this->schema;
-        $schemaOrder ??= $schema . '/' . DIV_NODES_ORDER_FOLDER;
-        $schemaTag = "$schemaOrder/$tag";
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            $schema ??= $this->schema;
+            $schemaOrder ??= $schema . '/' . DIV_NODES_ORDER_FOLDER;
+            $schemaTag = "$schemaOrder/$tag";
 
-        $this->addSchema($schemaTag);
+            $this->addSchema($schemaTag);
 
-        // wait for unlocked list
-        return $this->waitAndDo(DIV_NODES_ROOT . "$schemaTag", function () use ($schemaTag, $schema, $nodeId, $value) {
-            $newNode = false;
-            $orderId = md5("$schema/$nodeId");
-            $first = $this->getOrderFirst($schemaTag);
-            $last = $this->getOrderLast($schemaTag);
+            // wait for unlocked list
+            return $this->waitAndDo(DIV_NODES_ROOT . "$schemaTag", function () use ($schemaTag, $schema, $nodeId, $value) {
+                $newNode = false;
+                $orderId = md5("$schema/$nodeId");
+                $first = $this->getOrderFirst($schemaTag);
+                $last = $this->getOrderLast($schemaTag);
 
-            // check if no nodes
-            if ($first === false) {
-                // insert the first
-                $this->setOrderFirst($schemaTag, $orderId);
-                $this->setOrderLast($schemaTag, $orderId);
-
-                $newNode = [
-                    "schema"      => $schema,
-                    "id"          => $nodeId,
-                    "next"        => false,
-                    "previous"    => false,
-                    "value"       => $value,
-                    'last_update' => date("Y-m-d h:i:s"),
-                ];
-            } else {
-
-                $firstOrder = $this->getNode($first['id'], $schemaTag);
-                $lastOrder = $this->getNode($last['id'], $schemaTag);
-                $current = $first['id'];
-                $currentOrder = $firstOrder;
-
-                do {
-                    if ($currentOrder['value'] > $value) {
-                        if ($currentOrder['previous'] === false) // insert on top
-                        {
-                            $newNode = [
-                                "schema"      => $schema,
-                                "id"          => $nodeId,
-                                "next"        => $current,
-                                "previous"    => false,
-                                "value"       => $value,
-                                'last_update' => date("Y-m-d h:i:s"),
-                            ];
-
-                            $currentOrder['previous'] = $orderId;
-                            $this->putNode($current, $currentOrder, $schemaTag);
-                            $this->setOrderFirst($schemaTag, $orderId);
-                            break;
-                        }
-
-                        // insert before
-                        $newNode = [
-                            "schema"      => $schema,
-                            "id"          => $nodeId,
-                            "next"        => $current,
-                            "previous"    => $currentOrder['previous'],
-                            "value"       => $value,
-                            'last_update' => date("Y-m-d h:i:s"),
-                        ];
-
-                        $previous = $currentOrder['previous'];
-                        $currentOrder['previous'] = $orderId;
-                        $previousNode = $this->getNode($previous, $schemaTag);
-                        $previousNode['next'] = $orderId;
-
-                        $this->putNode($current, $currentOrder, $schemaTag);
-                        $this->putNode($previous, $previousNode, $schemaTag);
-                        break;
-                    }
-
-                    if ($currentOrder['next'] === false) {
-                        break;
-                    }
-
-                    $current = $currentOrder['next'];
-                    $currentOrder = $this->getNode($current, $schemaTag);
-                } while ($currentOrder['next'] !== false);
-
-                // insert on bottom
-                if ($newNode === false) {
-                    $lastOrder['next'] = $orderId;
-                    $this->putNode($last['id'], $lastOrder, $schemaTag);
+                // check if no nodes
+                if ($first === false) {
+                    // insert the first
+                    $this->setOrderFirst($schemaTag, $orderId);
+                    $this->setOrderLast($schemaTag, $orderId);
 
                     $newNode = [
                         "schema"      => $schema,
                         "id"          => $nodeId,
                         "next"        => false,
-                        "previous"    => $last['id'],
+                        "previous"    => false,
                         "value"       => $value,
                         'last_update' => date("Y-m-d h:i:s"),
                     ];
+                } else {
 
-                    $this->setOrderLast($schemaTag, $orderId);
+                    $firstOrder = $this->getNode($first['id'], $schemaTag);
+                    $lastOrder = $this->getNode($last['id'], $schemaTag);
+                    $current = $first['id'];
+                    $currentOrder = $firstOrder;
+
+                    do {
+                        if ($currentOrder['value'] > $value) {
+                            if ($currentOrder['previous'] === false) // insert on top
+                            {
+                                $newNode = [
+                                    "schema"      => $schema,
+                                    "id"          => $nodeId,
+                                    "next"        => $current,
+                                    "previous"    => false,
+                                    "value"       => $value,
+                                    'last_update' => date("Y-m-d h:i:s"),
+                                ];
+
+                                $currentOrder['previous'] = $orderId;
+                                $this->putNode($current, $currentOrder, $schemaTag);
+                                $this->setOrderFirst($schemaTag, $orderId);
+                                break;
+                            }
+
+                            // insert before
+                            $newNode = [
+                                "schema"      => $schema,
+                                "id"          => $nodeId,
+                                "next"        => $current,
+                                "previous"    => $currentOrder['previous'],
+                                "value"       => $value,
+                                'last_update' => date("Y-m-d h:i:s"),
+                            ];
+
+                            $previous = $currentOrder['previous'];
+                            $currentOrder['previous'] = $orderId;
+                            $previousNode = $this->getNode($previous, $schemaTag);
+                            $previousNode['next'] = $orderId;
+
+                            $this->putNode($current, $currentOrder, $schemaTag);
+                            $this->putNode($previous, $previousNode, $schemaTag);
+                            break;
+                        }
+
+                        if ($currentOrder['next'] === false) {
+                            break;
+                        }
+
+                        $current = $currentOrder['next'];
+                        $currentOrder = $this->getNode($current, $schemaTag);
+                    } while (true); // the last entry is compared too; the loop breaks at its end
+
+                    // insert on bottom
+                    if ($newNode === false) {
+                        $lastOrder['next'] = $orderId;
+                        $this->putNode($last['id'], $lastOrder, $schemaTag);
+
+                        $newNode = [
+                            "schema"      => $schema,
+                            "id"          => $nodeId,
+                            "next"        => false,
+                            "previous"    => $last['id'],
+                            "value"       => $value,
+                            'last_update' => date("Y-m-d h:i:s"),
+                        ];
+
+                        $this->setOrderLast($schemaTag, $orderId);
+                    }
                 }
-            }
 
-            $this->addNode($newNode, $orderId, $schemaTag);
-            $this->addInverseIndex($nodeId, $schema, $orderId, $schemaTag);
+                $this->addNode($newNode, $orderId, $schemaTag);
+                $this->addInverseIndex($nodeId, $schema, $orderId, $schemaTag);
 
-            return true;
-        });
+                return true;
+            });
+        } finally {
+            $this->__internal--;
+        }
     }
 
     /**
@@ -2233,6 +2286,7 @@ class nodes
             $currentNode = $fromFirst ? $firstOrder : $lastOrder;
             $current = false;
             $iterator = -1;
+            $taken = 0;
 
             do {
 
@@ -2240,6 +2294,7 @@ class nodes
 
                 // the ones before the offset are skipped, but the list still moves on
                 if ($iterator >= $offset) {
+                    $taken++;
                     $result = $closure($currentNode, $iterator);
 
                     if ($result == DIV_NODES_FOR_BREAK) {
@@ -2249,7 +2304,7 @@ class nodes
 
                 $current = $fromFirst ? $currentNode['next'] : $currentNode['previous'];
                 $currentNode = $current !== false ? $this->getNode($current, $schemaTag) : null;
-            } while ($current !== false && ($iterator < $limit || $limit == -1));
+            } while ($current !== false && ($limit == -1 || $taken < $limit)); // limit: how many entries
         }
     }
 
@@ -2295,16 +2350,21 @@ class nodes
      */
     public function addInverseIndex(string|int|float $nodeId, string $schema, string $index, string $wordSchema): mixed
     {
-        $node = $this->getNode("$nodeId." . DIV_NODES_INDEX_FILE_EXTENSION, $schema, [
-            "indexes"     => [],
-            "last_update" => date("Y-m-d h:i:s"),
-        ]);
+        $this->__internal++; // Nodes' own nodes: the instance's triggers do not run
+        try {
+            $node = $this->getNode("$nodeId." . DIV_NODES_INDEX_FILE_EXTENSION, $schema, [
+                "indexes"     => [],
+                "last_update" => date("Y-m-d h:i:s"),
+            ]);
 
-        $node['indexes'][$wordSchema] = $index;
-        $node['last_update'] = date("Y-m-d h:i:s");
-        $this->putNode("$nodeId." . DIV_NODES_INDEX_FILE_EXTENSION, $node, $schema);
+            $node['indexes'][$wordSchema] = $index;
+            $node['last_update'] = date("Y-m-d h:i:s");
+            $this->putNode("$nodeId." . DIV_NODES_INDEX_FILE_EXTENSION, $node, $schema);
 
-        return $node;
+            return $node;
+        } finally {
+            $this->__internal--;
+        }
     }
 
     /**

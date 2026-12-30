@@ -9,7 +9,7 @@
     "serialization"
   ],
   "homepage": "https://divengine.com/nodes",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "require": {
     "php": ">=8.0.0"
   },
